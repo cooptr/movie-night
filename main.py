@@ -43,6 +43,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.count < 1:
         print("--count must be at least 1.", file=sys.stderr)
         return 2
+    if args.year_from is not None and args.year_to is not None and args.year_from > args.year_to:
+        print("--from must not be later than --to.", file=sys.stderr)
+        return 2
 
     print(f"Reading {args.username}'s watchlist…", file=sys.stderr)
     try:

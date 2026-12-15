@@ -87,12 +87,14 @@ def parse_page_count(html: str) -> int:
     pages = [int(a.get_text(strip=True)) for a in soup.select(".paginate-page a") if a.get_text(strip=True).isdigit()]
     if pages:
         return max(pages)
-    count = soup.select_one(".js-watchlist-count")
-    if count:
-        digits = re.sub(r"\D", "", count.get_text())
-        if digits:
-            return max(1, math.ceil(int(digits) / FILMS_PER_PAGE))
-    return 1
+    return max(1, math.ceil(watchlist_count(html) / FILMS_PER_PAGE))
+
+
+def watchlist_count(html: str) -> int:
+    """The "N titles" number on a watchlist page, or 0 if it isn't shown."""
+    count = BeautifulSoup(html, "html.parser").select_one(".js-watchlist-count")
+    digits = re.sub(r"\D", "", count.get_text()) if count else ""
+    return int(digits) if digits else 0
 
 
 def is_watchlist_page(html: str) -> bool:
@@ -153,7 +155,15 @@ async def fetch_watchlist(
         pages = parse_page_count(first)
         rest = await asyncio.gather(*(fetch_page(session, page_url.format(n), sem, delay) for n in range(2, pages + 1)))
 
+    # A later page that isn't a watchlist (sign-in wall, bot check) would silently drop films.
+    for n, html in enumerate(rest, start=2):
+        if not is_watchlist_page(html):
+            raise WatchlistUnavailable(f"Page {n} of {username}'s watchlist couldn't be read; try again later.")
+
     films = [film for html in (first, *rest) for film in parse_films(html, base_url)]
     if not films:
+        if pages > 1 or watchlist_count(first):
+            # Letterboxd says there are films but none parsed: the page layout probably changed.
+            raise WatchlistUnavailable(f"Couldn't read the films on {username}'s watchlist (the page layout may have changed).")
         raise EmptyWatchlist(f"{username}'s watchlist is empty.")
     return films

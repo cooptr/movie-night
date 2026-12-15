@@ -92,6 +92,16 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RateLimited):
             await self.fetch()
 
+    async def test_later_page_is_not_a_watchlist(self):
+        self.routes["/u/watchlist/page/2/"] = (200, "<html><body>Sign in</body></html>")
+        with self.assertRaises(WatchlistUnavailable):
+            await self.fetch()
+
+    async def test_films_counted_but_none_parsed(self):
+        self.routes["/u/watchlist/page/1/"] = (200, '<span class="js-watchlist-count">12&nbsp;titles</span>')
+        with self.assertRaises(WatchlistUnavailable):
+            await self.fetch()
+
     async def test_empty_watchlist(self):
         self.routes["/u/watchlist/page/1/"] = (200, page([], 0, 0))
         with self.assertRaises(EmptyWatchlist):
@@ -172,6 +182,11 @@ class CliTest(unittest.TestCase):
         code, _, err = self.run_cli(["u", "--from", "2050"], films=FILMS)
         self.assertEqual(code, 1)
         self.assertIn("match those years", err)
+
+    def test_inverted_year_range_fails_before_fetching(self):
+        code, _, err = self.run_cli(["u", "--from", "2010", "--to", "2000"], error=AssertionError("fetched"))
+        self.assertEqual(code, 2)
+        self.assertIn("--from must not be later than --to", err)
 
     def test_bad_count(self):
         code, _, _ = self.run_cli(["u", "--count", "0"], films=FILMS)
