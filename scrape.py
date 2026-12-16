@@ -1,4 +1,4 @@
-"""Fetches and parses a public Letterboxd watchlist.
+"""Fetches and parses public Letterboxd watchlists.
 
 Pages are fetched concurrently over one shared aiohttp session, a few at a
 time and with a short random pause between requests, to stay polite to
@@ -141,19 +141,53 @@ async def fetch_watchlist(
     delay: tuple[float, float] = (0.5, 1.5),
 ) -> list[Film]:
     """Every film on a user's public watchlist, in watchlist order."""
-    username = username.strip().strip("/")
-    if not re.fullmatch(r"[A-Za-z0-9_]+", username):
-        raise UserNotFound(f"'{username}' isn't a valid Letterboxd username.")
+    return (await fetch_watchlists([username], base_url=base_url, concurrency=concurrency,
+                                   timeout=timeout, delay=delay))[_clean(username)]
 
-    page_url = f"{base_url}/{username}/watchlist/page/{{}}/"
+
+async def fetch_watchlists(
+    usernames: list[str],
+    *,
+    base_url: str = BASE_URL,
+    concurrency: int = 5,
+    timeout: float = 20.0,
+    delay: tuple[float, float] = (0.5, 1.5),
+) -> dict[str, list[Film]]:
+    """Several users' watchlists, keyed by username.
+
+    All users share one session and one concurrency limit, so asking for
+    more people doesn't mean more simultaneous requests to Letterboxd.
+    If any watchlist fails, its error is raised.
+    """
+    names = [_clean(u) for u in usernames]
+    for name in names:
+        if not re.fullmatch(r"[A-Za-z0-9_]+", name):
+            raise UserNotFound(f"'{name}' isn't a valid Letterboxd username.")
+
     sem = asyncio.Semaphore(concurrency)
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
-        first = await fetch_page(session, page_url.format(1), sem, delay=(0, 0))
-        if not is_watchlist_page(first):
-            raise WatchlistUnavailable(f"{username}'s watchlist isn't public or couldn't be read.")
+        results = await asyncio.gather(*(_fetch_one(session, sem, n, base_url, delay) for n in names))
+    return dict(zip(names, results))
 
-        pages = parse_page_count(first)
-        rest = await asyncio.gather(*(fetch_page(session, page_url.format(n), sem, delay) for n in range(2, pages + 1)))
+
+def _clean(username: str) -> str:
+    return username.strip().strip("/")
+
+
+async def _fetch_one(
+    session: aiohttp.ClientSession,
+    sem: asyncio.Semaphore,
+    username: str,
+    base_url: str,
+    delay: tuple[float, float],
+) -> list[Film]:
+    page_url = f"{base_url}/{username}/watchlist/page/{{}}/"
+    first = await fetch_page(session, page_url.format(1), sem, delay=(0, 0))
+    if not is_watchlist_page(first):
+        raise WatchlistUnavailable(f"{username}'s watchlist isn't public or couldn't be read.")
+
+    pages = parse_page_count(first)
+    rest = await asyncio.gather(*(fetch_page(session, page_url.format(n), sem, delay) for n in range(2, pages + 1)))
 
     # A later page that isn't a watchlist (sign-in wall, bot check) would silently drop films.
     for n, html in enumerate(rest, start=2):
